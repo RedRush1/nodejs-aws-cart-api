@@ -35,26 +35,26 @@ export class CartService {
 
   async updateByUserId(
     userId: string,
-    payload: PutCartPayload,
+    { product, count }: PutCartPayload,
   ): Promise<CartEntity> {
     const cart = await this.findOrCreateByUserId(userId);
 
     const existingItem = cart.items.find(
-      (item) => item.product.id === payload.product.id,
+      (item) => item.product_id === product.id,
     );
 
     if (existingItem) {
-      if (payload.count === 0) {
+      if (count === 0) {
         await this.cartItemRepository.remove(existingItem);
       } else {
-        existingItem.count = payload.count;
+        existingItem.count = count;
         await this.cartItemRepository.save(existingItem);
       }
-    } else if (payload.count > 0) {
+    } else if (count > 0) {
       const newItem = this.cartItemRepository.create({
         cart,
-        product: payload.product,
-        count: payload.count,
+        product_id: product.id,
+        count,
       });
       await this.cartItemRepository.save(newItem);
     }

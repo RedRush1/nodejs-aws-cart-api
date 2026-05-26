@@ -14,10 +14,14 @@ export class CartEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column()
+  @Column({ nullable: false })
   user_id: string;
 
-  @Column({ default: CartStatuses.OPEN })
+  @Column({
+    type: 'enum',
+    enum: CartStatuses,
+    default: CartStatuses.OPEN,
+  })
   status: CartStatuses;
 
   @CreateDateColumn()

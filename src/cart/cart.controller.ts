@@ -11,7 +11,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { BasicAuthGuard } from '../auth';
-import { Order, OrderService } from '../order';
+import { OrderService } from '../order';
 import { AppRequest, getUserIdFromRequest } from '../shared';
 import { calculateCartTotal } from './models-rules';
 import { CartService } from './services';
@@ -50,7 +50,7 @@ export class CartController {
   @UseGuards(BasicAuthGuard)
   @Delete()
   @HttpCode(HttpStatus.OK)
-  async clearUserCart(@Req() req: AppRequest) {
+  async clearUserCart(@Req() req: AppRequest): Promise<void> {
     await this.cartService.removeByUserId(getUserIdFromRequest(req));
   }
 
@@ -66,18 +66,19 @@ export class CartController {
 
     const { id: cartId, items } = cart;
     const total = calculateCartTotal(items);
+
     const order = await this.orderService.create({
       userId,
       cartId,
-      items: items.map(({ product, count }) => ({
-        productId: product.id,
+      items: items.map(({ product_id, count }) => ({
+        productId: product_id,
         count,
       })),
       address: body.address,
       total,
     });
-    await this.cartService.removeByUserId(userId);
 
+    await this.cartService.removeByUserId(userId);
     return { order };
   }
 

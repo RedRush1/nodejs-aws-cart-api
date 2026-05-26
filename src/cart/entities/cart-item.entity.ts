@@ -9,14 +9,9 @@ export class CartItemEntity {
   @ManyToOne(() => CartEntity, (cart) => cart.items, { onDelete: 'CASCADE' })
   cart: CartEntity;
 
-  @Column('jsonb')
-  product: {
-    id: string;
-    title: string;
-    description: string;
-    price: number;
-  };
+  @Column({ nullable: false })
+  product_id: string;
 
-  @Column({ type: 'int' })
+  @Column({ type: 'int', nullable: false })
   count: number;
 }
