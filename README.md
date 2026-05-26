@@ -81,3 +81,9 @@ if command failed make script executable
 chmod +x ./get-token.sh
 ```
 
+
+Deploy commands:                                                                                                                                                              
+cd cdk                                                                                                                                                                        
+npm install                                               
+npx cdk bootstrap   # first time only                                                                                                                                         
+npx cdk deploy    
