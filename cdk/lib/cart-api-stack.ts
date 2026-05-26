@@ -11,24 +11,44 @@ export class CartApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
 
-    // VPC — public + private subnets across 2 AZs
+    // ── VPC ──────────────────────────────────────────────────────────────────
+    // Two AZs: public subnets (NAT gateways), private-with-egress subnets
+    // (Lambda + RDS), isolated subnets are not used.
     const vpc = new ec2.Vpc(this, 'CartApiVpc', {
       maxAzs: 2,
       natGateways: 1,
+      subnetConfiguration: [
+        {
+          name: 'Public',
+          subnetType: ec2.SubnetType.PUBLIC,
+          cidrMask: 24,
+        },
+        {
+          name: 'Private',
+          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          cidrMask: 24,
+        },
+      ],
     });
 
-    // Security group for the RDS instance
-    const dbSecurityGroup = new ec2.SecurityGroup(this, 'DbSecurityGroup', {
-      vpc,
-      description: 'Allow Lambda to reach PostgreSQL',
-    });
-
-    // Security group for the Lambda function
+    // ── Security groups ───────────────────────────────────────────────────────
+    // Lambda SG — no inbound rules needed; outbound is unrestricted by default.
     const lambdaSecurityGroup = new ec2.SecurityGroup(
       this,
       'LambdaSecurityGroup',
-      { vpc, description: 'Lambda security group' },
+      {
+        vpc,
+        description: 'Security group for Cart API Lambda function',
+        allowAllOutbound: true,
+      },
     );
+
+    // RDS SG — only allows inbound PostgreSQL traffic from the Lambda SG.
+    const dbSecurityGroup = new ec2.SecurityGroup(this, 'DbSecurityGroup', {
+      vpc,
+      description: 'Security group for Cart API RDS instance',
+      allowAllOutbound: false,
+    });
 
     dbSecurityGroup.addIngressRule(
       lambdaSecurityGroup,
@@ -36,25 +56,65 @@ export class CartApiStack extends cdk.Stack {
       'Lambda to RDS PostgreSQL',
     );
 
-    // RDS PostgreSQL instance with auto-generated credentials in Secrets Manager
+    // ── RDS subnet group (explicit private subnets) ───────────────────────────
+    const dbSubnetGroup = new rds.SubnetGroup(this, 'DbSubnetGroup', {
+      vpc,
+      description: 'Subnet group for Cart API RDS instance',
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
+    // ── RDS PostgreSQL instance ───────────────────────────────────────────────
     const database = new rds.DatabaseInstance(this, 'CartApiDatabase', {
+      // Engine: PostgreSQL 15
       engine: rds.DatabaseInstanceEngine.postgres({
         version: rds.PostgresEngineVersion.VER_15,
       }),
+
+      // Instance sizing — t3.micro is free-tier eligible
       instanceType: ec2.InstanceType.of(
         ec2.InstanceClass.T3,
         ec2.InstanceSize.MICRO,
       ),
-      credentials: rds.Credentials.fromGeneratedSecret('postgres'),
+
+      // Credentials auto-generated and stored in AWS Secrets Manager
+      credentials: rds.Credentials.fromGeneratedSecret('postgres', {
+        secretName: 'cart-api/db-credentials',
+      }),
+
+      // Storage
+      allocatedStorage: 20, // GB — minimum for PostgreSQL
+      maxAllocatedStorage: 100, // auto-scaling ceiling
+      storageType: rds.StorageType.GP2,
+      storageEncrypted: true,
+
+      // Network placement
       vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      subnetGroup: dbSubnetGroup,
       securityGroups: [dbSecurityGroup],
+      publiclyAccessible: false,
+
+      // Database defaults
       databaseName: 'cartapi',
+      port: 5432,
+
+      // Availability & maintenance
+      multiAz: false,
+      autoMinorVersionUpgrade: true,
+      allowMajorVersionUpgrade: false,
+
+      // Backups — disabled for dev; set to Duration.days(7) in production
+      backupRetention: cdk.Duration.days(0),
+
+      // Monitoring — disable enhanced monitoring to avoid extra cost
+      monitoringInterval: cdk.Duration.seconds(0),
+
+      // Removal policy — DESTROY is convenient for dev/course work
       deletionProtection: false,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    // Lambda function — NestJS app via serverless-http
+    // ── Lambda function ───────────────────────────────────────────────────────
     const lambdaFunction = new lambdaNodejs.NodejsFunction(
       this,
       'LambdaFunction',
@@ -66,25 +126,32 @@ export class CartApiStack extends cdk.Stack {
         handler: 'handler',
         timeout: cdk.Duration.seconds(30),
         memorySize: 512,
+
+        // Place Lambda in the same private subnets as RDS so it can reach the
+        // instance endpoint; the NAT gateway allows outbound internet access.
         vpc,
         vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
         securityGroups: [lambdaSecurityGroup],
+
         environment: {
           DB_HOST: database.dbInstanceEndpointAddress,
           DB_PORT: database.dbInstanceEndpointPort,
           DB_NAME: 'cartapi',
-          // Username and password are resolved from the generated secret at deploy time
-          DB_USERNAME: database.secret!
-            .secretValueFromJson('username')
+          // Resolved from Secrets Manager at deploy time via CloudFormation
+          DB_USERNAME: database
+            .secret!.secretValueFromJson('username')
             .unsafeUnwrap(),
-          DB_PASSWORD: database.secret!
-            .secretValueFromJson('password')
+          DB_PASSWORD: database
+            .secret!.secretValueFromJson('password')
             .unsafeUnwrap(),
           DB_SYNC: 'true',
         },
+
         bundling: {
           minify: false,
           sourceMap: true,
+          // Mark optional NestJS peer-deps and native addons as external so
+          // esbuild does not try to bundle them.
           externalModules: [
             'pg-native',
             'class-transformer',
@@ -97,10 +164,10 @@ export class CartApiStack extends cdk.Stack {
       },
     );
 
-    // Grant Lambda permission to read the DB secret
+    // Allow Lambda to read the generated secret (IAM policy)
     database.secret?.grantRead(lambdaFunction);
 
-    // API Gateway REST API
+    // ── API Gateway ───────────────────────────────────────────────────────────
     const api = new apigateway.RestApi(this, 'NestApi', {
       restApiName: 'Nest Service',
       description: 'This service serves a Nest.js application.',
@@ -110,21 +177,26 @@ export class CartApiStack extends cdk.Stack {
       lambdaFunction,
     );
 
-    // Proxy all requests to the Lambda function
+    // Proxy every path and method through to the Lambda function
     api.root.addProxy({
       defaultIntegration: getLambdaIntegration,
       anyMethod: true,
     });
 
-    // Outputs
+    // ── Stack outputs ─────────────────────────────────────────────────────────
     new cdk.CfnOutput(this, 'ApiUrl', {
       value: api.url,
-      description: 'API Gateway URL',
+      description: 'API Gateway endpoint URL',
     });
 
     new cdk.CfnOutput(this, 'DbEndpoint', {
       value: database.dbInstanceEndpointAddress,
-      description: 'RDS endpoint',
+      description: 'RDS instance endpoint',
+    });
+
+    new cdk.CfnOutput(this, 'DbSecretArn', {
+      value: database.secret!.secretArn,
+      description: 'Secrets Manager ARN for DB credentials',
     });
   }
 }
