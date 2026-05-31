@@ -1,9 +1,7 @@
-import { CartItem } from '../models';
+import { CartItemEntity } from '../entities/cart-item.entity';
 
-export function calculateCartTotal(items: CartItem[]): number {
-  return items.length
-    ? items.reduce((acc: number, { product: { price }, count }: CartItem) => {
-        return (acc += price * count);
-      }, 0)
-    : 0;
+// Product prices are not stored in the cart; total must be resolved via a
+// product service. Returns 0 until a pricing source is wired in.
+export function calculateCartTotal(items: CartItemEntity[]): number {
+  return 0;
 }
